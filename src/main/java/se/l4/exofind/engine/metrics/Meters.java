@@ -98,6 +98,13 @@ public final class Meters {
 	public static final String WRITE_FORWARDED = "exofind.write.forwarded";
 
 	/**
+	 * Reads with a freshness token that this node passed to the node that
+	 * writes the index, because this node was behind the token. Tagged with
+	 * {@link #TAG_OUTCOME}.
+	 */
+	public static final String READ_FORWARDED = "exofind.read.forwarded";
+
+	/**
 	 * Time a Lucene commit took. Tagged with {@link #TAG_TRIGGER} and
 	 * {@link #TAG_OUTCOME}.
 	 */

@@ -16,9 +16,10 @@ committed data.
 
 This design makes nodes inexpensive to run. Nodes need disk space for the
 indexes they serve, but they do not require volumes that need backups,
-replication between nodes, or a membership protocol. Two nodes never
-communicate directly with each other. Nodes coordinate all actions through the
-bucket.
+replication between nodes, or a membership protocol. Nodes coordinate all
+actions through the bucket, and never through each other. A node sends a
+request to another node only to have the writer of an index serve it: a write,
+or a read with a freshness token that the receiving node cannot answer yet.
 
 ```d2 animateInterval=2500 title="Three nodes with local copies of the index files a bucket holds, and no connection between the nodes. One node is lost, the others keep answering, and a replacement pulls the files back from the bucket."
 direction: right

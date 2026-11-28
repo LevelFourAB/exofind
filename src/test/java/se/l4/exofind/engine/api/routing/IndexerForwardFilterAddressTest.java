@@ -97,9 +97,9 @@ public class IndexerForwardFilterAddressTest {
 			)
 		));
 
-		filter = new IndexerForwardFilter(nodeState, ownership, indexes, RequestMetrics.none());
+		filter = new IndexerForwardFilter(nodeState, ownership, indexes, RequestMetrics.none(), new PeerForwarder());
 
-		backing = org.jboss.logmanager.Logger.getLogger(IndexerForwardFilter.class.getName());
+		backing = org.jboss.logmanager.Logger.getLogger(PeerForwarder.class.getName());
 		backing.setLevel(Level.INFO);
 		capture = new Capture();
 		backing.addHandler(capture);

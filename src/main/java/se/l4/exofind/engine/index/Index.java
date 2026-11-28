@@ -27,6 +27,7 @@ import java.util.concurrent.Executors;
 import java.util.concurrent.FutureTask;
 import java.util.concurrent.RejectedExecutionException;
 import java.util.concurrent.ScheduledExecutorService;
+import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicLong;
 import java.util.concurrent.locks.Condition;
@@ -463,6 +464,12 @@ public class Index {
 	 * carries changes, and to whatever the pulled commit records by a pull.
 	 */
 	private volatile long commitSequence;
+
+	/**
+	 * Notified each time {@link #commitSequence} moves, so that a read that
+	 * waits for a sequence wakes when the searcher holds it.
+	 */
+	private final Object commitSignal = new Object();
 
 	private IndexDef definition;
 	private String definitionVersion;
@@ -980,6 +987,43 @@ public class Index {
 	}
 
 	/**
+	 * Wait until the searcher holds a commit sequence, or until a time has
+	 * passed. Wakes as soon as a commit or a pull of this instance moves the
+	 * sequence, so a caller that waits on the writer sees the commit at once
+	 * instead of at its next check.
+	 *
+	 * @param commit
+	 *   the sequence to wait for
+	 * @param timeout
+	 *   the longest time to wait
+	 * @return
+	 *   whether the searcher holds the sequence
+	 * @throws InterruptedException
+	 *   if the thread is interrupted while it waits
+	 */
+	public boolean awaitVisibleCommit(long commit, Duration timeout) throws InterruptedException {
+		var deadline = System.nanoTime() + timeout.toNanos();
+		synchronized(commitSignal) {
+			while(commitSequence < commit) {
+				var remaining = deadline - System.nanoTime();
+				if(remaining <= 0) {
+					return false;
+				}
+
+				TimeUnit.NANOSECONDS.timedWait(commitSignal, remaining);
+			}
+
+			return true;
+		}
+	}
+
+	private void signalCommitSequence() {
+		synchronized(commitSignal) {
+			commitSignal.notifyAll();
+		}
+	}
+
+	/**
 	 * Begin a change, for a caller that wants to know which commit it lands
 	 * in. Close the change once every write of it has been made.
 	 *
@@ -1381,6 +1425,7 @@ public class Index {
 			this.commitSequence = DirectoryReader.indexExists(directory)
 				? commitSequenceOf(SegmentInfos.readLatestCommit(directory).getUserData())
 				: 0;
+			signalCommitSequence();
 
 			if(isReadOnly()) {
 				/*
@@ -9396,6 +9441,7 @@ public class Index {
 			 */
 			if(advancing) {
 				this.commitSequence++;
+				signalCommitSequence();
 			}
 
 			/*

@@ -1851,10 +1851,12 @@ components:
           description: "A freshness token that an earlier response returned in its\
             \ `freshness` property or `X-Exofind-Freshness` header. The node answers\
             \ only once it holds the state the token describes: the generation, the\
-            \ commit and the search settings. A node that is behind commits, pulls\
-            \ or reads the settings first, and answers `search:freshness:unavailable`\
-            \ with a `Retry-After` header when it has waited `EXOFIND_SEARCH_FRESHNESS_WAIT`\
-            \ without reaching the state. The token is opaque; pass it back unchanged."
+            \ commit and the search settings. A node that does not write the index\
+            \ and is behind the commit sends the request to the node that writes it.\
+            \ A node that is behind otherwise commits, pulls or reads the settings\
+            \ first, and answers `search:freshness:unavailable` with a `Retry-After`\
+            \ header when it has waited `EXOFIND_SEARCH_FRESHNESS_WAIT` without reaching\
+            \ the state. The token is opaque; pass it back unchanged."
           examples:
           - AQoIcHJvZHVjdHMSATIYBw
     FuseClause:

@@ -35,7 +35,7 @@ Exofind provides an HTTP JSON API described by an OpenAPI document. You define i
 
 Manticore Search clusters nodes with the Galera library. Galera provides virtually synchronous multi-master replication. All nodes coordinate writes and agree on transactions, which provides strong consistency and immediate query visibility across the cluster.
 
-Exofind nodes never communicate with each other. A leadership table in the storage bucket assigns index write permissions to one node at a time. Other nodes poll the bucket for updates at a configurable interval (`EXOFIND_INDEXES_REFRESH_INTERVAL`, which defaults to 30 seconds). Search nodes stay seconds behind the writer, but you scale search traffic by adding stateless reader nodes behind a standard HTTP load balancer.
+Exofind nodes coordinate only through the storage bucket. A leadership table in the storage bucket assigns index write permissions to one node at a time. Other nodes poll the bucket for updates at a configurable interval (`EXOFIND_INDEXES_REFRESH_INTERVAL`, which defaults to 30 seconds). Search nodes stay seconds behind the writer, but you scale search traffic by adding stateless reader nodes behind a standard HTTP load balancer.
 
 ### Value-level locales versus table-level morphology
 

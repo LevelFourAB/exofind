@@ -400,7 +400,7 @@ The key arrives as text regardless of the declared key field type. For example, 
 
 Reading a document requires the `documents.read` permission at the index scope. Anonymous requests are refused. The `writer` and `admin` roles include this permission; the `reader` role does not.
 
-Read requests are answered directly by the node that receives them, using data that the node has pulled from storage. The request is never forwarded to the indexer node.
+Read requests are answered directly by the node that receives them, using data that the node has pulled from storage. A request with an `X-Exofind-Freshness` header that the node is behind is forwarded to the indexer node. See [Freshness](search-api.md#freshness).
 
 ### Request headers
 
@@ -472,9 +472,9 @@ Reads documents back out of an index in primary key order, returning them as ori
 
 Reading documents requires the `documents.read` permission at the index scope. Anonymous requests are refused. The `writer` and `admin` roles include this permission; the `reader` role does not.
 
-Read requests are served directly by whichever node receives them, using data that the node has pulled from storage. Unlike write operations, read requests are never forwarded to the indexer node.
+Read requests are served directly by whichever node receives them, using data that the node has pulled from storage.
 
-To read from a state at or after a change, pass the freshness token from the change in the `X-Exofind-Freshness` request header. The node pulls that state before reading, and returns `search:freshness:unavailable` with a `Retry-After` header if the state does not arrive within `EXOFIND_SEARCH_FRESHNESS_WAIT`. For more information, see [Freshness](search-api.md#freshness).
+To read from a state at or after a change, pass the freshness token from the change in the `X-Exofind-Freshness` request header. A node that is behind the token forwards the request to the indexer node, which commits and answers it. When the indexer node cannot be reached, the node pulls that state before reading, and returns `search:freshness:unavailable` with a `Retry-After` header if the state does not arrive within `EXOFIND_SEARCH_FRESHNESS_WAIT`. For more information, see [Freshness](search-api.md#freshness).
 
 ### Query parameters
 

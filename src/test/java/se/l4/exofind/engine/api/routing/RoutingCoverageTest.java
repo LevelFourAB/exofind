@@ -7,10 +7,12 @@ import static org.hamcrest.Matchers.not;
 
 import java.lang.reflect.Method;
 import java.util.ArrayList;
+import java.util.Arrays;
 
 import org.junit.jupiter.api.Test;
 
 import se.l4.exofind.engine.api.ApiEndpoints;
+import se.l4.exofind.engine.api.errors.ReturnsError;
 import jakarta.ws.rs.PathParam;
 
 /**
@@ -23,6 +25,8 @@ import jakarta.ws.rs.PathParam;
  * instead, from what was actually compiled.
  */
 public class RoutingCoverageTest {
+	private static final String FRESHNESS_UNAVAILABLE = "search:freshness:unavailable";
+
 	@Test
 	void everyMutatingEndpointSaysWhichNodeServesIt() throws Exception {
 		var missing = new ArrayList<String>();
@@ -75,6 +79,45 @@ public class RoutingCoverageTest {
 					&& servedBy.value() == ServedBy.Node.INDEXER
 					&& !namesAnIndex(endpoint)
 			) {
+				wrong.add(ApiEndpoints.describe(endpoint));
+			}
+		}
+
+		assertThat(wrong, is(empty()));
+	}
+
+	/**
+	 * A read that can wait for a freshness token waits out the commit timer
+	 * of the writer on a node that does not write the index, unless the
+	 * filter passes it to the writer, and the filter passes only the reads
+	 * marked for it.
+	 */
+	@Test
+	void everyReadThatWaitsForATokenIsPassedToTheWriterWhenBehind() throws Exception {
+		var missing = new ArrayList<String>();
+
+		for(var endpoint : ApiEndpoints.endpoints()) {
+			var waits = Arrays.stream(endpoint.getAnnotationsByType(ReturnsError.class))
+				.anyMatch(error -> FRESHNESS_UNAVAILABLE.equals(error.value()));
+
+			if(waits && !endpoint.isAnnotationPresent(ForwardsLaggingReads.class)) {
+				missing.add(ApiEndpoints.describe(endpoint));
+			}
+		}
+
+		assertThat(missing, is(empty()));
+	}
+
+	/**
+	 * The filter reads the index of a read from the {@code name} path
+	 * parameter, and passes along nothing when there is none.
+	 */
+	@Test
+	void everyReadPassedToTheWriterNamesItsIndexTheWayTheFilterReadsIt() throws Exception {
+		var wrong = new ArrayList<String>();
+
+		for(var endpoint : ApiEndpoints.endpoints()) {
+			if(endpoint.isAnnotationPresent(ForwardsLaggingReads.class) && !namesAnIndex(endpoint)) {
 				wrong.add(ApiEndpoints.describe(endpoint));
 			}
 		}

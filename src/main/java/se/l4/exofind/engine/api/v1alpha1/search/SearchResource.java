@@ -27,6 +27,7 @@ import se.l4.exofind.engine.api.ExofindApi;
 import se.l4.exofind.engine.api.auth.RequiresPermission;
 import se.l4.exofind.engine.api.errors.ErrorResponse;
 import se.l4.exofind.engine.api.errors.ReturnsError;
+import se.l4.exofind.engine.api.routing.ForwardsLaggingReads;
 import se.l4.exofind.engine.api.routing.ServedBy;
 import se.l4.exofind.engine.api.v1alpha1.FreshnessTokens;
 import se.l4.exofind.engine.api.v1alpha1.search.model.ExplainResponse;
@@ -70,7 +71,8 @@ import jakarta.ws.rs.core.MediaType;
  * Searching the indexes on this node.
  *
  * <p>A search runs on whichever node receives it, using the data that the node
- * has pulled. Requests are not forwarded to an index writer.
+ * has pulled. A search with a freshness token that the node is behind is sent
+ * to the index writer instead, see {@code FreshnessForwardFilter}.
  *
  * <p>Offset pagination depth is capped because skipping results costs as much
  * as ranking them. Following `next`/`previous` cursors avoids depth caps
@@ -913,6 +915,7 @@ public class SearchResource {
 		status = 503,
 		when = "The node did not reach the state the freshness token asks for within `EXOFIND_SEARCH_FRESHNESS_WAIT`. Send the request again after the `Retry-After` header."
 	)
+	@ForwardsLaggingReads
 	@Parameter(
 		name = FreshnessTokens.HEADER,
 		in = ParameterIn.HEADER,
@@ -1320,6 +1323,7 @@ public class SearchResource {
 		status = 503,
 		when = "The node did not reach the state the freshness token asks for within `EXOFIND_SEARCH_FRESHNESS_WAIT`. Send the request again after the `Retry-After` header."
 	)
+	@ForwardsLaggingReads
 	@Parameter(
 		name = FreshnessTokens.HEADER,
 		in = ParameterIn.HEADER,
@@ -1748,6 +1752,7 @@ public class SearchResource {
 		status = 503,
 		when = "The node did not reach the state the freshness token asks for within `EXOFIND_SEARCH_FRESHNESS_WAIT`. Send the request again after the `Retry-After` header."
 	)
+	@ForwardsLaggingReads
 	@Parameter(
 		name = FreshnessTokens.HEADER,
 		in = ParameterIn.HEADER,
@@ -2487,6 +2492,7 @@ public class SearchResource {
 		status = 503,
 		when = "The node did not reach the state the freshness token asks for within `EXOFIND_SEARCH_FRESHNESS_WAIT`. Send the request again after the `Retry-After` header."
 	)
+	@ForwardsLaggingReads
 	@Parameter(
 		name = FreshnessTokens.HEADER,
 		in = ParameterIn.HEADER,

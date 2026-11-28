@@ -39,6 +39,7 @@ import se.l4.exofind.engine.api.errors.ErrorResponse;
 import se.l4.exofind.engine.api.errors.RequestBodyTooLargeException;
 import se.l4.exofind.engine.api.errors.RequestBodyUnreadableException;
 import se.l4.exofind.engine.api.errors.ReturnsError;
+import se.l4.exofind.engine.api.routing.ForwardsLaggingReads;
 import se.l4.exofind.engine.api.routing.ServedBy;
 import se.l4.exofind.engine.api.v1alpha1.FreshnessTokens;
 import se.l4.exofind.engine.api.v1alpha1.documents.model.DeleteRequest;
@@ -3087,6 +3088,7 @@ public class DocumentResource {
 		status = 503,
 		when = "The node did not reach the state the freshness token asks for within `EXOFIND_SEARCH_FRESHNESS_WAIT`. Send the request again after the `Retry-After` header."
 	)
+	@ForwardsLaggingReads
 	@Parameter(
 		name = FreshnessTokens.HEADER,
 		in = ParameterIn.HEADER,
@@ -3260,6 +3262,7 @@ public class DocumentResource {
 		status = 503,
 		when = "The node did not reach the state the freshness token asks for within `EXOFIND_SEARCH_FRESHNESS_WAIT`. Send the request again after the `Retry-After` header."
 	)
+	@ForwardsLaggingReads
 	@Parameter(
 		name = FreshnessTokens.HEADER,
 		in = ParameterIn.HEADER,
@@ -3352,6 +3355,7 @@ public class DocumentResource {
 		description = "The documents, one JSON object per line, in primary key order.",
 		content = @Content(mediaType = NDJSON)
 	)
+	@ForwardsLaggingReads
 	public Response scanStream(
 		@PathParam("name") String name,
 		@QueryParam("after") String after,

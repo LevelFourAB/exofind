@@ -96,7 +96,7 @@ public class IndexerForwardFilterTest {
 		ownership = mock(IndexerOwnership.class);
 		indexes = mock(Indexes.class);
 
-		filter = new IndexerForwardFilter(nodeState, ownership, indexes, RequestMetrics.none());
+		filter = new IndexerForwardFilter(nodeState, ownership, indexes, RequestMetrics.none(), new PeerForwarder());
 	}
 
 	@AfterEach

@@ -15,7 +15,9 @@ import static org.mockito.Mockito.when;
 
 import java.io.IOException;
 import java.time.Duration;
+import java.util.List;
 import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.Executors;
 import java.util.concurrent.ScheduledExecutorService;
@@ -59,6 +61,18 @@ class IndexCommitManagerTest {
 	void tearDown() {
 		executor.shutdownNow();
 	}
+
+	/**
+	 * The shortest time between two commits that {@code commitSoon} starts.
+	 */
+	private static final Duration SOON_INTERVAL = Duration.ofSeconds(1);
+
+	/**
+	 * How much earlier than {@link #SOON_INTERVAL} a commit may start, as
+	 * seen from the test. The test sees the start of a commit a little after
+	 * the manager decides to start it.
+	 */
+	private static final Duration SOON_SLACK = Duration.ofMillis(100);
 
 	private IndexCommitManager manager(int maxChanges, Duration maxInterval) {
 		return new IndexCommitManager(
@@ -379,5 +393,176 @@ class IndexCommitManagerTest {
 
 		release.countDown();
 		closing.get(WAIT.toMillis(), TimeUnit.MILLISECONDS);
+	}
+	/**
+	 * Record when each commit starts, as {@link System#nanoTime()}.
+	 */
+	private List<Long> recordCommitStarts() throws Exception {
+		var starts = new CopyOnWriteArrayList<Long>();
+		doAnswer(invocation -> {
+			starts.add(System.nanoTime());
+			return null;
+		}).when(index).commit();
+		return starts;
+	}
+
+	@Test
+	void aSoonRequestWithinTheIntervalCommitsWhenTheIntervalHasPassed() throws Exception {
+		var starts = recordCommitStarts();
+
+		// An interval far enough out that only commitSoon can commit
+		var manager = manager(0, Duration.ofHours(1));
+
+		manager.recordChange(1);
+		manager.commitSoon();
+		assertTrue(manager.awaitIdle(WAIT));
+		verify(index, times(1)).commit();
+
+		manager.recordChange(1);
+		manager.commitSoon();
+
+		assertTrue(manager.awaitIdle(WAIT), "the second request was dropped");
+		verify(index, times(2)).commit();
+		assertEquals(0, manager.pendingChanges());
+
+		var between = Duration.ofNanos(starts.get(1) - starts.get(0));
+		assertTrue(
+			between.compareTo(SOON_INTERVAL.minus(SOON_SLACK)) >= 0,
+			"the second commit started " + between + " after the first"
+		);
+	}
+
+	@Test
+	void aSoonRequestDuringACommitStartsOneMoreCommitAfterIt() throws Exception {
+		var started = new CountDownLatch(1);
+		var release = new CountDownLatch(1);
+		var firstCommit = new AtomicBoolean(true);
+
+		doAnswer(invocation -> {
+			if(firstCommit.getAndSet(false)) {
+				started.countDown();
+				release.await();
+			}
+
+			return null;
+		}).when(index).commit();
+
+		var manager = manager(0, Duration.ofHours(1));
+
+		manager.recordChange(1);
+		manager.commitSoon();
+		assertTrue(started.await(WAIT.toMillis(), TimeUnit.MILLISECONDS));
+
+		// Arrives while the first commit runs, so that commit does not take it
+		manager.recordChange(1);
+		manager.commitSoon();
+
+		release.countDown();
+
+		assertTrue(manager.awaitIdle(WAIT), "the request made during the commit was dropped");
+		verify(index, times(2)).commit();
+		assertEquals(0, manager.pendingChanges());
+	}
+
+	@Test
+	void aChangeDuringACommitWithoutASoonRequestWaitsForTheInterval() throws Exception {
+		var started = new CountDownLatch(1);
+		var release = new CountDownLatch(1);
+		var firstCommit = new AtomicBoolean(true);
+
+		doAnswer(invocation -> {
+			if(firstCommit.getAndSet(false)) {
+				started.countDown();
+				release.await();
+			}
+
+			return null;
+		}).when(index).commit();
+
+		var manager = manager(0, Duration.ofHours(1));
+
+		manager.recordChange(1);
+		manager.commitSoon();
+		assertTrue(started.await(WAIT.toMillis(), TimeUnit.MILLISECONDS));
+
+		manager.recordChange(1);
+		release.countDown();
+
+		Thread.sleep(SOON_INTERVAL.plus(SETTLE).toMillis());
+		verify(index, times(1)).commit();
+		assertEquals(1, manager.pendingChanges());
+	}
+
+	@Test
+	void twoQuickSoonRequestsCommitOnceInTheInterval() throws Exception {
+		var starts = recordCommitStarts();
+		var manager = manager(0, Duration.ofHours(1));
+
+		manager.recordChange(1);
+		manager.commitSoon();
+		assertTrue(manager.awaitIdle(WAIT));
+
+		// Both come within the interval of the first commit
+		manager.recordChange(1);
+		manager.commitSoon();
+		manager.recordChange(1);
+		manager.commitSoon();
+
+		Thread.sleep(SETTLE.toMillis());
+		verify(index, times(1)).commit();
+
+		assertTrue(manager.awaitIdle(WAIT));
+		Thread.sleep(SETTLE.toMillis());
+		verify(index, times(2)).commit();
+
+		var between = Duration.ofNanos(starts.get(1) - starts.get(0));
+		assertTrue(
+			between.compareTo(SOON_INTERVAL.minus(SOON_SLACK)) >= 0,
+			"the second commit started " + between + " after the first"
+		);
+	}
+
+	@Test
+	void soonRequestsOnEveryCheckOfALoopCommitAtMostOncePerInterval() throws Exception {
+		var starts = recordCommitStarts();
+		var manager = manager(0, Duration.ofHours(1));
+
+		var loopEnds = System.nanoTime() + Duration.ofMillis(2500).toNanos();
+		while(System.nanoTime() < loopEnds) {
+			manager.recordChange(1);
+			manager.commitSoon();
+			Thread.sleep(10);
+		}
+
+		assertTrue(manager.awaitIdle(WAIT));
+
+		/*
+		 * The loop runs for two and a half intervals, and the last request
+		 * can arm one more commit after it ends.
+		 */
+		assertTrue(starts.size() <= 4, "committed " + starts.size() + " times");
+		for(var i = 1; i < starts.size(); i++) {
+			var between = Duration.ofNanos(starts.get(i) - starts.get(i - 1));
+			assertTrue(
+				between.compareTo(SOON_INTERVAL.minus(SOON_SLACK)) >= 0,
+				"commit " + (i + 1) + " started " + between + " after the one before it"
+			);
+		}
+	}
+
+	@Test
+	void aSoonRequestWaitingForTheIntervalIsDroppedOnClose() throws Exception {
+		var manager = manager(0, Duration.ofHours(1));
+
+		manager.recordChange(1);
+		manager.commitSoon();
+		assertTrue(manager.awaitIdle(WAIT));
+
+		manager.recordChange(1);
+		manager.commitSoon();
+		manager.close();
+
+		Thread.sleep(SOON_INTERVAL.plus(SETTLE).toMillis());
+		verify(index, times(1)).commit();
 	}
 }

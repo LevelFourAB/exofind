@@ -2712,6 +2712,23 @@ public class Indexes implements RegistryPoller.Listener {
 	}
 
 	/**
+	 * Get the generation a name answers from if this node has it open. Opens
+	 * nothing and counts as no use of the generation.
+	 *
+	 * @param name
+	 *   the index, or one generation of it by name
+	 * @return
+	 *   empty when the generation is not open on this node
+	 * @throws se.l4.exofind.engine.index.IndexException
+	 *   if the name answers from no generation, for the reasons
+	 *   {@link #getOrThrow(String)} gives
+	 */
+	public Optional<Index> findOpen(String name) {
+		var resolved = registry.resolve(IndexName.parse(name)).toString();
+		return Optional.ofNullable(indexes.asMap().get(resolved));
+	}
+
+	/**
 	 * Change the generation a name answers from, with the name resolved again
 	 * at the moment the change is made.
 	 *

@@ -384,7 +384,7 @@ public class ForwardedWriteTest {
 		assertThat(forwarded.header("Content-Type"), is("application/json"));
 
 		// The mark that stops the request from being passed along a second time
-		assertThat(forwarded.header(IndexerForwardFilter.FORWARDED_HEADER), is("true"));
+		assertThat(forwarded.header(PeerForwarder.FORWARDED_HEADER), is("true"));
 	}
 
 	@Test
@@ -533,7 +533,7 @@ public class ForwardedWriteTest {
 	void aRequestAlreadyPassedAlongOnceIsRefusedRatherThanPassedAgain() {
 		asRoot()
 			.contentType("application/json")
-			.header(IndexerForwardFilter.FORWARDED_HEADER, "true")
+			.header(PeerForwarder.FORWARDED_HEADER, "true")
 			.body("{\"documents\": []}")
 			.when().post("/v1alpha1/indexes/books/documents")
 			.then()

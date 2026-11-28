@@ -2,13 +2,19 @@ package se.l4.exofind.engine.index;
 
 import static org.hamcrest.MatcherAssert.assertThat;
 import static org.hamcrest.Matchers.is;
+import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertThrows;
+import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import java.io.IOException;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.ArrayList;
+import java.time.Duration;
 import java.util.List;
+import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.TimeUnit;
 
 import org.apache.lucene.index.SegmentInfos;
 import org.apache.lucene.store.FSDirectory;
@@ -202,5 +208,71 @@ public class IndexCommitSequenceTest {
 		reopened.addDocument(document("3"));
 		reopened.commit();
 		assertThat(reopened.visibleCommit(), is(3L));
+	}
+	/**
+	 * A read that waits for a commit on the writer answers when the commit
+	 * lands, and not at the end of its wait.
+	 */
+	@Test
+	public void testAWaiterWakesWhenTheCommitLands() throws Exception {
+		var index = create("books@1");
+		index.addDocument(document("1"));
+
+		var waiting = new CountDownLatch(1);
+		var waiter = CompletableFuture.supplyAsync(() -> {
+			waiting.countDown();
+			try {
+				return index.awaitVisibleCommit(1, Duration.ofSeconds(30));
+			} catch(InterruptedException e) {
+				Thread.currentThread().interrupt();
+				return false;
+			}
+		});
+
+		assertTrue(waiting.await(10, TimeUnit.SECONDS));
+		Thread.sleep(100);
+		assertFalse(waiter.isDone(), "the wait ended before the commit landed");
+
+		var committedAt = System.nanoTime();
+		index.commit();
+
+		// Far below the 30 seconds the waiter would wait without the commit
+		var reached = waiter.get(10, TimeUnit.SECONDS);
+		var afterCommit = Duration.ofNanos(System.nanoTime() - committedAt);
+
+		assertTrue(reached, "the wait ran out");
+		assertTrue(
+			afterCommit.compareTo(Duration.ofSeconds(5)) < 0,
+			"the waiter woke " + afterCommit + " after the commit"
+		);
+	}
+
+	@Test
+	public void testAWaitForACommitThatDoesNotLandEndsAtTheTimeout() throws Exception {
+		var index = create("books@1");
+
+		var started = System.nanoTime();
+		var reached = index.awaitVisibleCommit(1, Duration.ofMillis(200));
+		var waited = Duration.ofNanos(System.nanoTime() - started);
+
+		assertFalse(reached);
+		assertTrue(
+			waited.compareTo(Duration.ofMillis(200)) >= 0,
+			"the wait ended after " + waited
+		);
+		assertTrue(
+			waited.compareTo(Duration.ofSeconds(5)) < 0,
+			"the wait ended after " + waited
+		);
+	}
+
+	@Test
+	public void testAWaitForACommitTheIndexHoldsReturnsAtOnce() throws Exception {
+		var index = create("books@1");
+		index.addDocument(document("1"));
+		index.commit();
+
+		assertTrue(index.awaitVisibleCommit(1, Duration.ZERO));
+		assertTrue(index.awaitVisibleCommit(0, Duration.ZERO));
 	}
 }

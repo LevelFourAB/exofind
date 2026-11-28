@@ -219,7 +219,7 @@ Conditional requests follow these rules:
 
 Clients can send any request to any node in a deployment without tracking index writer assignments.
 
-Read requests are served locally by the node that receives them, using the data that the node has pulled. When a read request includes a freshness token, the receiving node answers from the state named in the token or a later state. The node waits to reach that state before answering and does not forward the request. See [Freshness](search-api.md#freshness).
+Read requests are served locally by the node that receives them, using the data that the node has pulled. When a read request includes a freshness token, the receiving node answers from the state named in the token or a later state. A node that is behind the commit in the token forwards the request to the index writer, which commits and answers it. The forwarded request carries the caller credential and the header `X-Exofind-Forwarded: true`, as a forwarded write does. When the writer cannot be reached, the node waits to reach that state itself. See [Freshness](search-api.md#freshness).
 
 Write requests that must run on an index writer are forwarded automatically when received by another node:
 

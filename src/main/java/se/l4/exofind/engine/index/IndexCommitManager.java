@@ -116,6 +116,18 @@ public class IndexCommitManager {
 	private boolean soonEver;
 
 	/**
+	 * Whether {@link #commitSoon()} was called while a commit ran, so that a
+	 * commit for what arrived meanwhile starts when it finishes.
+	 */
+	private boolean soonAfterCommit;
+
+	/**
+	 * The armed timer for a {@link #commitSoon()} request that came before
+	 * {@link #SOON_INTERVAL} had passed, or {@code null} when none is armed.
+	 */
+	private ScheduledFuture<?> soonTimer;
+
+	/**
 	 * The armed time trigger, or {@code null} when none is waiting to fire.
 	 */
 	private ScheduledFuture<?> timer;
@@ -224,29 +236,85 @@ public class IndexCommitManager {
 
 	/**
 	 * Ask for the changes waiting to be committed to be committed now rather
-	 * than at the next trigger. A commit already running is left to finish,
-	 * and what arrived while it ran is taken by the trigger that follows it.
-	 * Nothing happens more often than {@link #SOON_INTERVAL}, so a caller
-	 * that asks on every check of a loop costs at most one commit a second.
+	 * than at the next trigger.
+	 *
+	 * <p>Commits asked for this way start at most once per
+	 * {@link #SOON_INTERVAL}, so a caller that asks on every check of a loop
+	 * costs at most one commit a second. A request that comes sooner is kept
+	 * and starts a commit when the interval has passed. A request that comes
+	 * while a commit runs is kept until that commit finishes, and then starts
+	 * a commit for what arrived while it ran.
 	 */
 	public void commitSoon() {
 		lock.lock();
 		try {
-			if(closed || committing || pendingChanges == 0 || !policy.isEnabled()) {
+			if(closed || pendingChanges == 0 || !policy.isEnabled()) {
 				return;
 			}
 
-			var now = System.nanoTime();
-			if(soonEver && now - lastSoonAt < SOON_INTERVAL.toNanos()) {
+			if(committing) {
+				soonAfterCommit = true;
 				return;
 			}
 
+			scheduleSoon();
+		} finally {
+			lock.unlock();
+		}
+	}
+
+	/**
+	 * Start a commit for {@link #commitSoon()} now, or arm a timer for when
+	 * {@link #SOON_INTERVAL} has passed since the last such commit. Called
+	 * with the lock held and no commit running.
+	 */
+	private void scheduleSoon() {
+		var now = System.nanoTime();
+		var wait = soonEver ? lastSoonAt + SOON_INTERVAL.toNanos() - now : 0;
+		if(wait <= 0) {
+			cancelSoonTimer();
 			soonEver = true;
 			lastSoonAt = now;
 			soon = true;
 			startCommit(Duration.ZERO);
+			return;
+		}
+
+		if(soonTimer != null) {
+			return;
+		}
+
+		try {
+			soonTimer = executor.schedule(this::onSoonTimer, wait, TimeUnit.NANOSECONDS);
+		} catch(RejectedExecutionException e) {
+			// The node is shutting down, so there is nothing left to commit for
+		}
+	}
+
+	private void onSoonTimer() {
+		lock.lock();
+		try {
+			soonTimer = null;
+
+			if(closed || pendingChanges == 0) {
+				return;
+			}
+
+			if(committing) {
+				soonAfterCommit = true;
+				return;
+			}
+
+			scheduleSoon();
 		} finally {
 			lock.unlock();
+		}
+	}
+
+	private void cancelSoonTimer() {
+		if(soonTimer != null) {
+			soonTimer.cancel(false);
+			soonTimer = null;
 		}
 	}
 
@@ -280,6 +348,7 @@ public class IndexCommitManager {
 			closed = true;
 			cancelTimer();
 			cancelMergeTimer();
+			cancelSoonTimer();
 
 			var deadline = System.nanoTime() + CLOSE_WAIT.toNanos();
 			while(committing) {
@@ -610,6 +679,9 @@ public class IndexCommitManager {
 	private void finish(Outcome outcome, long attempted, long startedAt, boolean forMerges) {
 		committing = false;
 
+		var wantedSoon = soonAfterCommit;
+		soonAfterCommit = false;
+
 		switch(outcome) {
 			case COMMITTED -> {
 				pendingChanges = Math.max(0, pendingChanges - attempted);
@@ -663,6 +735,10 @@ public class IndexCommitManager {
 			startCommit(Duration.ZERO);
 		} else {
 			armTimer();
+
+			if(wantedSoon) {
+				scheduleSoon();
+			}
 		}
 	}
 

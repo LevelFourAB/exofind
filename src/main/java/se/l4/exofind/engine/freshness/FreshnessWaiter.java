@@ -7,6 +7,7 @@ import org.eclipse.microprofile.config.inject.ConfigProperty;
 
 import se.l4.exofind.engine.Indexes;
 import se.l4.exofind.engine.index.Index;
+import se.l4.exofind.engine.index.IndexException;
 import se.l4.exofind.engine.index.IndexName;
 import se.l4.exofind.engine.index.settings.SearchSettings;
 import se.l4.exofind.engine.logging.Log;
@@ -199,6 +200,56 @@ public class FreshnessWaiter {
 	}
 
 	/**
+	 * Whether this node would have to wait for a commit before it can answer
+	 * a read that demands a state, as far as it can tell without a request
+	 * to the storage.
+	 *
+	 * <p>That is so when the generation the name answers from is the one the
+	 * state names and this node holds an earlier commit of it, and when this
+	 * node does not have the generation open, because opening it is a pull.
+	 * A state of another generation is not waited for here: {@link #await}
+	 * settles it with one read of the registry, and after a promotion many
+	 * reads still carry states of the generation it replaced.
+	 *
+	 * @param name
+	 *   the index, or one generation of it by name
+	 * @param freshness
+	 *   the state the read demands, or {@code null} for none
+	 * @return
+	 *   {@code false} also when the name or the state is not valid, so that
+	 *   the read is answered with the error {@link #await} gives
+	 */
+	public boolean lagsBehind(String name, Freshness freshness) {
+		if(freshness == null || !freshness.hasCommit()) {
+			return false;
+		}
+
+		var requested = IndexName.parse(name);
+		if(!requested.index().equals(freshness.index())) {
+			return false;
+		}
+
+		if(requested.isPinned() && !requested.generation().equals(freshness.generation())) {
+			// A commit of another generation is not waited for
+			return false;
+		}
+
+		Index open;
+		try {
+			open = indexes.findOpen(name).orElse(null);
+		} catch(IndexException e) {
+			return false;
+		}
+
+		if(open == null) {
+			return true;
+		}
+
+		return freshness.generation().equals(generationOf(open))
+			&& open.visibleCommit() < freshness.commit();
+	}
+
+	/**
 	 * See to it that the registry this node holds says which generation the
 	 * index answers from, as of after the read arrived, unless it already
 	 * answers from the one demanded.
@@ -331,9 +382,14 @@ public class FreshnessWaiter {
 				throw new FreshnessUnavailableException(name, wait);
 			}
 
+			/*
+			 * Wakes as soon as a commit on this node moves the sequence, so a
+			 * read on the writer answers when the commit lands. A copy that
+			 * does not write moves only by the pull of the next check.
+			 */
 			var sleep = Math.min(backoff.toNanos(), remaining);
 			try {
-				Thread.sleep(Duration.ofNanos(sleep));
+				index.awaitVisibleCommit(commit, Duration.ofNanos(sleep));
 			} catch(InterruptedException e) {
 				Thread.currentThread().interrupt();
 				throw new FreshnessUnavailableException(name, wait);

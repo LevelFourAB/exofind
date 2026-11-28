@@ -1,12 +1,8 @@
 package se.l4.exofind.engine.api.routing;
 
 import java.io.IOException;
-import java.io.InputStream;
 import java.net.URI;
-import java.net.http.HttpClient;
 import java.net.http.HttpRequest;
-import java.net.http.HttpResponse;
-import java.time.Duration;
 import java.util.Locale;
 import java.util.Set;
 
@@ -16,7 +12,6 @@ import se.l4.exofind.engine.index.IndexName;
 import se.l4.exofind.engine.index.state.IndexerOwnership;
 import se.l4.exofind.engine.index.state.IndexerUnavailableException;
 import se.l4.exofind.engine.index.state.IndexerUnreachableException;
-import se.l4.exofind.engine.logging.Log;
 import se.l4.exofind.engine.metrics.Meters;
 import se.l4.exofind.engine.metrics.RequestMetrics;
 import jakarta.annotation.Priority;
@@ -28,7 +23,6 @@ import jakarta.ws.rs.container.ResourceInfo;
 import jakarta.ws.rs.core.Context;
 import jakarta.ws.rs.core.HttpHeaders;
 import jakarta.ws.rs.core.Response;
-import jakarta.ws.rs.core.UriBuilder;
 import jakarta.ws.rs.ext.Provider;
 
 /**
@@ -69,41 +63,6 @@ import jakarta.ws.rs.ext.Provider;
 @Provider
 @Priority(Priorities.AUTHORIZATION)
 public class IndexerForwardFilter implements ContainerRequestFilter {
-	private static final Log logger = Log.of(IndexerForwardFilter.class);
-
-	/**
-	 * Header marking a request as already forwarded once.
-	 */
-	public static final String FORWARDED_HEADER = "X-Exofind-Forwarded";
-
-	/**
-	 * How long connecting to the indexer may take before it is considered
-	 * unreachable. Only the connection - a request that is streaming a large
-	 * body is given whatever time it needs, the same as it would be given
-	 * arriving at the indexer directly.
-	 */
-	private static final Duration CONNECT_TIMEOUT = Duration.ofSeconds(10);
-
-	/**
-	 * Request headers that describe the connection to this node rather than
-	 * the request, and stay on it instead of being forwarded. The client
-	 * sending the forwarded request supplies its own.
-	 */
-	private static final Set<String> CONNECTION_REQUEST_HEADERS = Set.of(
-		"host",
-		"connection",
-		"content-length",
-		"transfer-encoding",
-		"expect",
-		"upgrade",
-		"te",
-		"keep-alive",
-		"trailer",
-		"via",
-		"proxy-authorization",
-		"proxy-connection"
-	);
-
 	/**
 	 * The methods whose requests carry a body when nothing framed one, for
 	 * deciding what to send on to the indexer. A body on any other method is
@@ -115,25 +74,6 @@ public class IndexerForwardFilter implements ContainerRequestFilter {
 		HttpMethod.PATCH
 	);
 
-	/**
-	 * Response headers that describe the connection to the indexer rather
-	 * than the response, and are not relayed. This node's own server supplies
-	 * its own framing, and its own date.
-	 */
-	private static final Set<String> CONNECTION_RESPONSE_HEADERS = Set.of(
-		"connection",
-		"content-length",
-		"transfer-encoding",
-		"keep-alive",
-		"trailer",
-		"upgrade",
-		"te",
-		"via",
-		"date",
-		"server",
-		"proxy-authenticate"
-	);
-
 	@Context
 	ResourceInfo resourceInfo;
 
@@ -141,29 +81,20 @@ public class IndexerForwardFilter implements ContainerRequestFilter {
 	private final IndexerOwnership ownership;
 	private final Indexes indexes;
 	private final RequestMetrics metrics;
-	private final HttpClient client;
+	private final PeerForwarder forwarder;
 
 	public IndexerForwardFilter(
 		NodeState nodeState,
 		IndexerOwnership ownership,
 		Indexes indexes,
-		RequestMetrics metrics
+		RequestMetrics metrics,
+		PeerForwarder forwarder
 	) {
 		this.nodeState = nodeState;
 		this.ownership = ownership;
 		this.indexes = indexes;
 		this.metrics = metrics;
-
-		/*
-		 * Pinned to HTTP/1.1 rather than negotiating: the JDK client would
-		 * otherwise try to upgrade cleartext connections, and a body that is
-		 * being streamed through has nothing to gain from the attempt.
-		 */
-		this.client = HttpClient.newBuilder()
-			.version(HttpClient.Version.HTTP_1_1)
-			.followRedirects(HttpClient.Redirect.NEVER)
-			.connectTimeout(CONNECT_TIMEOUT)
-			.build();
+		this.forwarder = forwarder;
 	}
 
 	@Override
@@ -244,7 +175,7 @@ public class IndexerForwardFilter implements ContainerRequestFilter {
 			return;
 		}
 
-		if(request.getHeaderString(FORWARDED_HEADER) != null) {
+		if(PeerForwarder.isForwarded(request)) {
 			/*
 			 * Already forwarded once and still nowhere it can be served, so
 			 * whoever sent it here was working from an answer that has since
@@ -256,7 +187,7 @@ public class IndexerForwardFilter implements ContainerRequestFilter {
 		}
 
 		var target = ownership.indexerAddress(index)
-			.map(address -> resolve(address, request.getUriInfo().getRequestUri()))
+			.map(address -> forwarder.target(address, request.getUriInfo().getRequestUri()))
 			.orElse(null);
 
 		if(target == null) {
@@ -277,24 +208,9 @@ public class IndexerForwardFilter implements ContainerRequestFilter {
 	 * Send the request to the indexer and answer with whatever it answered.
 	 */
 	private void forward(ContainerRequestContext request, URI target) {
-		var outgoing = HttpRequest.newBuilder(target)
-			.method(request.getMethod(), bodyOf(request));
-
-		for(var header : request.getHeaders().entrySet()) {
-			if(CONNECTION_REQUEST_HEADERS.contains(lower(header.getKey()))) {
-				continue;
-			}
-
-			for(var value : header.getValue()) {
-				outgoing.header(header.getKey(), value);
-			}
-		}
-
-		outgoing.header(FORWARDED_HEADER, "true");
-
-		HttpResponse<InputStream> response;
+		Response response;
 		try {
-			response = client.send(outgoing.build(), HttpResponse.BodyHandlers.ofInputStream());
+			response = forwarder.send(request, target, bodyOf(request));
 		} catch(IOException e) {
 			metrics.recordForward("unreachable");
 			throw new IndexerUnreachableException(e);
@@ -305,7 +221,7 @@ public class IndexerForwardFilter implements ContainerRequestFilter {
 		}
 
 		metrics.recordForward(Meters.OUTCOME_SUCCESS);
-		request.abortWith(relay(response, request.getUriInfo().getRequestUri()));
+		request.abortWith(response);
 	}
 
 	/**
@@ -338,133 +254,5 @@ public class IndexerForwardFilter implements ContainerRequestFilter {
 		}
 
 		return METHODS_WITH_BODY.contains(request.getMethod().toUpperCase(Locale.ROOT));
-	}
-
-	/**
-	 * Turn the indexer's response into this request's response: same status,
-	 * same body, same headers apart from the ones that describe the
-	 * connection they arrived on.
-	 */
-	private static Response relay(HttpResponse<InputStream> response, URI requestUri) {
-		var builder = Response.status(response.statusCode());
-
-		for(var header : response.headers().map().entrySet()) {
-			var name = lower(header.getKey());
-
-			if(CONNECTION_RESPONSE_HEADERS.contains(name)) {
-				continue;
-			}
-
-			for(var value : header.getValue()) {
-				builder.header(
-					header.getKey(),
-					/*
-					 * A Location the indexer built points at itself, and what
-					 * it points at is served by every node - so it is pointed
-					 * back at the host the caller was already talking to.
-					 */
-					"location".equals(name) ? rewriteLocation(value, requestUri) : value
-				);
-			}
-		}
-
-		if(mayCarryBody(response.statusCode())) {
-			builder.entity(response.body());
-		} else {
-			close(response.body());
-		}
-
-		return builder.build();
-	}
-
-	/**
-	 * Whether a status allows a body at all - relaying one anyway would make
-	 * this node frame a message its own server refuses to send.
-	 */
-	private static boolean mayCarryBody(int status) {
-		return status != 204 && status != 205 && status != 304;
-	}
-
-	/**
-	 * Point an absolute location at the host the caller reached, keeping the
-	 * path the indexer chose. A location that is not a URI with a host is
-	 * passed through - relative ones already work from anywhere.
-	 */
-	private static String rewriteLocation(String location, URI requestUri) {
-		try {
-			var uri = URI.create(location);
-			if(uri.getHost() == null) {
-				return location;
-			}
-
-			return UriBuilder.fromUri(uri)
-				.scheme(requestUri.getScheme())
-				.host(requestUri.getHost())
-				.port(requestUri.getPort())
-				.build()
-				.toString();
-		} catch(IllegalArgumentException e) {
-			return location;
-		}
-	}
-
-	/**
-	 * Point the request being served at the indexer: same path and query,
-	 * with the scheme, host and port its address carries. An address without
-	 * a port means the default port of its scheme.
-	 *
-	 * @return
-	 *   the target, or {@code null} when the address cannot be resolved into
-	 *   one
-	 */
-	private static URI resolve(String address, URI requestUri) {
-		try {
-			var addressUri = URI.create(address);
-			if(addressUri.getHost() == null) {
-				/*
-				 * Parses, but names no host to send to. An address without a
-				 * scheme, such as `exofind-0:8080`, reads as a scheme and an
-				 * opaque part, and a host with an underscore is not a host to
-				 * the URI parser. Every write is refused until the address is
-				 * fixed, so the reason has to reach the log.
-				 */
-				logger.atWarn()
-					.addKeyValue("address", address)
-					.log(
-						"Indexer address cannot be forwarded to; it names no host, give it as"
-							+ " scheme://host:port"
-					);
-
-				return null;
-			}
-
-			var builder = UriBuilder.fromUri(requestUri)
-				.host(addressUri.getHost())
-				.port(addressUri.getPort());
-
-			if(addressUri.getScheme() != null) {
-				builder.scheme(addressUri.getScheme());
-			}
-
-			return builder.build();
-		} catch(IllegalArgumentException e) {
-			logger.atWarn()
-				.addKeyValue("address", address)
-				.log("Indexer address cannot be forwarded to; " + e.getMessage());
-
-			return null;
-		}
-	}
-
-	private static String lower(String name) {
-		return name.toLowerCase(Locale.ROOT);
-	}
-
-	private static void close(InputStream stream) {
-		try {
-			stream.close();
-		} catch(IOException e) {
-			// Nothing was going to be read from it
-		}
 	}
 }

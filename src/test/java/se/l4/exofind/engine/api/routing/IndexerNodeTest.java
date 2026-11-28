@@ -273,7 +273,7 @@ public class IndexerNodeTest {
 		var forwarded = received.poll();
 		assertThat(forwarded, is(notNullValue()));
 		assertThat(forwarded.uri().getPath(), is("/v1alpha1/indexes/foreign/documents"));
-		assertThat(forwarded.header(IndexerForwardFilter.FORWARDED_HEADER), is("true"));
+		assertThat(forwarded.header(PeerForwarder.FORWARDED_HEADER), is("true"));
 
 		// Still held by the other node, not taken by this one
 		assertThat(holderOf("foreign"), is("someone-else"));

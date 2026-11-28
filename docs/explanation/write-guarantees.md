@@ -71,10 +71,16 @@ index containing the change. The token records the generation, the search
 settings version, and the commit sequence. The commit sequence counts commits
 that carried changes, so every copy of the generation reads the same number.
 
-When you pass a token with a read request, the node waits until it reaches at
-least that state before answering. A writer node commits uncommitted changes,
-while a reader node pulls new manifests until it reaches the sequence. This
-wait is bounded by `EXOFIND_SEARCH_FRESHNESS_WAIT` (default: 10 seconds).
+When you pass a token with a read request, the answer comes from at least that
+state. A writer node commits uncommitted changes and answers. A reader node
+that is behind the sequence forwards the read to the writer node. A reader node
+cannot make the writer commit, so without the forward it would wait for the
+commit timer of the writer. When the writer cannot be reached, the reader node
+pulls new manifests until it reaches the sequence. This wait is bounded by
+`EXOFIND_SEARCH_FRESHNESS_WAIT` (default: 10 seconds).
+
+A forwarded read answers from committed data only, the same as a read on any
+other node. The writer does not show changes that it has not committed.
 
 The token guarantees that an answer at or past the named state includes the
 change, with one exception during failover. If a writer node accepts a write

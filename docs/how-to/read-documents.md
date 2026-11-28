@@ -31,7 +31,7 @@ Before you read documents, ensure you have:
    Accept: application/json
    ```
 
-   The node that receives the request answers it directly using data that the node has pulled from storage. Read requests are never forwarded to the active indexer node.
+   The node that receives the request answers it directly using data that the node has pulled from storage. A request with an `X-Exofind-Freshness` header that this node is behind goes to the node that writes the index. See [Freshness](../reference/search-api.md#freshness).
 
    The `limit` parameter sets the maximum number of documents to return in a single response. It must be a whole number between `1` and `10000`. If omitted, `limit` defaults to `100`.
 

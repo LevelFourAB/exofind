@@ -227,6 +227,19 @@ public class RequestMetrics {
 	}
 
 	/**
+	 * Record a read with a freshness token that this node passed to the node
+	 * that writes the index.
+	 *
+	 * @param outcome
+	 *   {@code success} when the writer answered, or {@code unreachable} when
+	 *   it could not be reached and this node served the read
+	 */
+	public void recordReadForward(String outcome) {
+		registry.counter(Meters.READ_FORWARDED, Meters.TAG_OUTCOME, outcome)
+			.increment();
+	}
+
+	/**
 	 * Record a Lucene commit.
 	 *
 	 * @param trigger

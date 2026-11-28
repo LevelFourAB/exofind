@@ -15,7 +15,7 @@ Write -> [Commit delay on writer] -> Remote storage -> [Refresh delay on readers
    - `EXOFIND_INDEXES_COMMIT_MAX_INTERVAL` (default: `5s`): Triggers a commit when the oldest uncommitted change waits this long.
 2. **The refresh on reader nodes**: Every other node serves searches from its own local copy of the index. A reader node polls the index registry, which names the version of every index the deployment holds, and pulls an index whose version has moved past its copy. `EXOFIND_INDEXES_REFRESH_INTERVAL` (default: `30s`) sets the longest a node waits before it considers pulling, and the shortest it leaves between two pulls of the same generation. The variable `EXOFIND_INDEXES_VERIFY_INTERVAL` (default: `10m`) sets the maximum time a node can go without verifying an index manifest.
 
-With default settings, a write takes about 5 seconds to become searchable on the writer node. It becomes searchable on every node about 15 seconds after the write on an index that is otherwise quiet, and within about 35 seconds on an index that is written continuously.
+With default settings, a write takes about 5 seconds to become searchable on the writer node. It becomes searchable on every node about 15 seconds after the write on an index that is otherwise quiet, and within about 35 seconds on an index that is written continuously. A search that carries the freshness token of the write answers in about one second on any node. See [Option 1](#option-1-pass-the-freshness-token-from-the-write-to-the-search).
 
 In `LOCAL` storage mode, there is only one node and one copy of the index, so only the commit delay exists. In `OBJECT` storage mode with multiple nodes, both delays exist.
 
@@ -24,9 +24,9 @@ In `LOCAL` storage mode, there is only one node and one copy of the index, so on
 When your application sits behind a load balancer:
 
 - Writes are forwarded automatically to the writer node, regardless of which node receives the request.
-- Searches are served locally by whichever node receives them and are never forwarded.
+- Searches are served locally by whichever node receives them. Only a search with a freshness token that the node is behind is forwarded to the writer node.
 
-Because the load balancer typically sends the write and the search to different nodes, the search lands on a reader node whose local copy has not yet pulled the latest commit.
+Because the load balancer typically sends the write and the search to different nodes, a search without a token lands on a reader node whose local copy has not yet pulled the latest commit.
 
 For more details on configuration settings, see the [Configuration reference](../reference/configuration.md).
 
@@ -46,7 +46,7 @@ Select one of the following strategies based on your application architecture an
 
 ### Option 1: Pass the freshness token from the write to the search
 
-Every write operation returns a freshness token that identifies the state containing the change. When you include the token in a search request, the receiving node answers only after reaching that state. The writer node commits immediately when requested, and reader nodes pull from storage to reach the required commit.
+Every write operation returns a freshness token that identifies the state containing the change. When you include the token in a search request, the search answers only from that state or a later one. A reader node that is behind the token forwards the search to the writer node. The writer node commits and answers.
 
 1. Index the document and save the `freshness` token from the response (requires `documents.write`):
 
@@ -79,7 +79,7 @@ Every write operation returns a freshness token that identifies the state contai
    }
    ```
 
-   The node answers after reaching the specified state. If the search reaches the writer node, the writer commits immediately. If the search reaches a reader node, the reader waits for the writer to commit and pulls the new state from storage.
+   The search answers after the change is committed, in about one second or less on any node. The writer node commits immediately, at most once per second for all such searches. A reader node that is behind the token forwards the search to the writer node. If the writer node cannot be reached, the reader node waits for the writer to commit on its own and pulls the new state from storage.
 
 3. Retry the request if the server returns `503 Service Unavailable` with the error code `search:freshness:unavailable`:
 
@@ -87,7 +87,7 @@ Every write operation returns a freshness token that identifies the state contai
 
 Write operations return one token for the entire batch. The commit action, search settings changes, and generation promotions also return freshness tokens. For all endpoints that return tokens and the errors a token can produce, see the [Search API reference](../reference/search-api.md#freshness).
 
-**Trade-off:** Searches on reader nodes wait for the writer commit interval (up to `EXOFIND_INDEXES_COMMIT_MAX_INTERVAL`, default: `5s`) plus the pull duration. A freshness token does not guarantee durability. If the writer node fails before committing, uncommitted writes are lost. See [Write guarantees](../explanation/write-guarantees.md#what-a-freshness-token-promises).
+**Trade-off:** A search with a token that a reader node is behind runs on the writer node, so these searches add load to the writer. The commits they ask for add storage requests, at most one commit per second for each index. If the writer node cannot be reached, searches on reader nodes wait for the writer commit interval (up to `EXOFIND_INDEXES_COMMIT_MAX_INTERVAL`, default: `5s`) plus the pull duration. A freshness token does not guarantee durability. If the writer node fails before committing, uncommitted writes are lost. See [Write guarantees](../explanation/write-guarantees.md#what-a-freshness-token-promises).
 
 ### Option 2: Search the writer node directly
 
@@ -215,7 +215,7 @@ To verify that an index is ready and check how many documents a node can search:
 Exofind write visibility has the following operational boundaries:
 
 - **No durability receipt**: A freshness token indicates when a write is visible, not that it is durable. If the writer node fails before committing, uncommitted writes are lost. See [Write guarantees](../explanation/write-guarantees.md).
-- **No search forwarding**: Reader nodes do not forward searches to the writer node. A reader node waits for the writer commit interval and pulls the change from storage.
+- **No forwarding without a token**: A reader node forwards a search to the writer node only when the search carries a freshness token that the reader node is behind. A search without a token answers from what the reader node holds.
 - **No commit guarantees from index status**: An index state of `usable` on a reader node indicates that the local index is operational, but does not guarantee that the node holds the latest commit. The `freshness` property in a search response identifies the state the node holds.
 - **No admin access for search keys**: An API key with only the `search` permission cannot call commit, pull, or status endpoints. Passing a freshness token requires no permissions beyond `search`.
 
