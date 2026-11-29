@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.7.0](https://github.com/LevelFourAB/exofind/compare/v0.6.2...v0.7.0) (2026-11-29)
+
+
+### Features
+
+* Answer token reads on any node in about one second ([6d58a39](https://github.com/LevelFourAB/exofind/commit/6d58a399fc8ed6f6a847a7424942437e79bc77c7))
+
 ## [0.6.2](https://github.com/LevelFourAB/exofind/compare/v0.6.1...v0.6.2) (2026-11-08)
 
 
